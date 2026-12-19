@@ -100,6 +100,10 @@ class MegaBackend(ABC):
     @abstractmethod
     def remove(self, acct: Account, remote: str) -> None: ...
 
+    def move_note(self) -> Optional[str]:
+        """Warning to show before a move/rename, or None if moves are cheap."""
+        return None
+
     @abstractmethod
     def move(self, acct: Account, src: str, dst: str) -> None:
         """Move/rename ``src`` to the full new path ``dst``."""

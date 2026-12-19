@@ -98,6 +98,13 @@ class FileManager:
         self.p.error(f"no entry #{token} (1-{len(self.entries)})")
         return None
 
+    def _move_ok(self) -> bool:
+        note = self.backend.move_note()
+        if note is None:
+            return True
+        self.p.info(f"[yellow]Note:[/yellow] {note}")
+        return self.p.confirm("Continue?", default=True)
+
     def _resolve(self, path: str) -> str:
         return norm(path) if path.startswith("/") else join(self.cwd, path)
 
@@ -199,7 +206,7 @@ class FileManager:
         if not valid_name(name):
             self.p.error(f"invalid name {name!r}")
             return
-        if name == e.name:
+        if name == e.name or not self._move_ok():
             return
         self.backend.move(self.acct, e.path, join(parent(e.path), name))
         self.refresh_list()
@@ -213,6 +220,8 @@ class FileManager:
         target_dir = self._resolve(dest)
         if target_dir == parent(e.path):
             self.p.error("entry is already in that folder")
+            return
+        if not self._move_ok():
             return
         self.backend.move(self.acct, e.path, join(target_dir, basename(e.path)))
         self.p.info(f"Moved {e.name} → {target_dir}")
