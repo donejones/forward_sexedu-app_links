@@ -22,7 +22,7 @@ Upstream TODO (these are the user's wishes): merge verified accounts back into t
 2. **Dashboard**: all accounts with used / total / free space, status, totals.
 3. **File manager** per account in a menu-driven terminal UI.
 4. **Keep-alive** login for all accounts (the original purpose of `login.sh`), fixed and parallel.
-5. **Account creation** with disposable e-mail (mail.tm, mail.chatgpt.org.uk) or Gmail `+N` addresses over IMAP, with automatic verification (replaces the `mutt` + `search.py` + `join` pipeline).
+5. **Account creation** (single and a capped batch of up to 5) using durable addresses on the owner's own domain via IMAP catch-all (recommended), Gmail `+N` over IMAP, or temp mail (mail.tm / mail.gw for tests; mail.chatgpt.org.uk stub), with automatic verification (replaces the `mutt` + `search.py` + `join` pipeline).
 6. Keep the original bash scripts working (move to `legacy/` only at the end, with README note).
 
 ## 2. Hard rules for the implementer
@@ -30,7 +30,7 @@ Upstream TODO (these are the user's wishes): merge verified accounts back into t
 - Python 3.10+, deps: `rich`, `requests`, `pytest` only. Mega access **only** via the `megatools` CLI (`subprocess`, argument lists, never `shell=True`). Do not re-implement Mega crypto; do not use `mega.py`.
 - Never print or log passwords. Never send account data anywhere except Mega and the chosen mail provider.
 - Do **not** add CAPTCHA solving, proxy/IP rotation, fingerprint spoofing, or rate-limit evasion anywhere. If Mega or a mail provider refuses a request, surface the error and stop.
-- Account creation scope in this plan = **one account per call** (see section 7). A batch/loop mode is deliberately **not specified here**: the repository owner will decide on and write that part themselves (Mega's terms restrict creating multiple accounts to gain extra free quota; this is the owner's decision and responsibility). Design the code so such a loop could be added on top of `register_one()` without refactoring, and leave a short comment/TODO pointing to section 7.
+- Account creation (section 7) has a single-account mode and a batch mode capped at **5 accounts per run** (hard limit in code, not just a default; not overridable by flag or config). The owner will **upgrade every created account to a paid Mega plan right after the batch** and cannot keep up with more than 5 at a time. The cap must be enforced even if a caller passes a larger number (raise an error, do not truncate silently).
 - Do not touch upstream files until milestone 7 (legacy move). Add new code alongside.
 
 ## 3. Known upstream bugs to fix in the new code
@@ -62,11 +62,12 @@ megadash/                       python package  (python -m megadash)
   mail/
     base.py                     MailProvider ABC, Message
     mailtm.py                   mail.tm (documented API)
-    imap_plus.py                Gmail/any IMAP with +N addressing (replaces mutt)
+    mailgw.py                   mail.gw (same API as mail.tm; same class, other base URL)
+    imap_inbox.py               any IMAP inbox, configurable address pattern (replaces mutt)
     chatgptuk.py                stub until API verified
     tempmailorg.py              stub (needs RapidAPI key)
   keepalive.py                  parallel login of all accounts
-  register.py                   register_one(): see section 7
+  register.py                   register_one() and register_batch() (max 5): see section 7
   ui/
     dashboard.py  files.py  prompts.py
 tests/                          offline pytest suite + fixtures
@@ -112,23 +113,30 @@ Parallel (max 4) `login_check` + `ls /Root` for each account, update `last_ok`, 
 ### 6.6 Upstream TODO "file chunking & uploading script"
 Optional, last. Per-account only: split a large file into N-byte parts and upload to **one chosen account** with reassembly instructions. Do not auto-spread data across accounts in v1.
 
-## 7. Account creation (single account)
+## 7. Account creation (single account + capped batch)
+
+**Why durable inboxes:** the owner will buy a paid Mega plan for every account created. Disposable inboxes can expire or be deleted, and without the inbox the account cannot be recovered, so the default and recommended provider is **`imap_inbox` on the owner's own domain with a catch-all** (e.g. Cloudflare Email Routing → one mailbox): addresses like `mega1@owner-domain`, `mega2@owner-domain`, … all land in one IMAP inbox. mail.tm / mail.gw are for tests and throwaway use only and the UI must warn about that when they are chosen for a real account. Some disposable domains may also be rejected by Mega or the payment provider.
 
 `register.register_one(provider, backend, name="Bob") -> Account`:
-1. Obtain an inbox: mail.tm (create inbox; documented API below), or `imap_plus` (user supplies base address + IMAP app password; address becomes `base+<n>@domain`), or the stub providers.
+1. Obtain an inbox: mail.tm (create inbox; documented API below), or mail.gw (same code), or `imap_inbox` (recommended: user supplies IMAP host/user/app password and an address pattern such as `mega{n}@owner-domain` for a catch-all domain or `base+{n}@gmail.com`; `{n}` is the account counter), or the stub providers.
 2. Generate a strong random password with `secrets` (letters+digits only; the store has no delimiter problem, but keep it shell-friendly).
 3. `backend.register(email, password, name)` → parse the verify token from stdout.
 4. `provider.wait_for_message(subject_contains="MEGA", timeout=180)` (poll every 5 s) → extract the confirmation link; accept both `https://mega.nz/#confirm...` and `https://mega.nz/confirm...`; use `email` stdlib and decode QP/HTML parts.
 5. `backend.verify(token, link)` → save to store with `source="registered"` → return.
-Any failure aborts with the provider/megatools error text. No retry loops, no CAPTCHA handling.
+Any failure aborts with the provider/megatools error text. No retries, no CAPTCHA handling.
 
-**Batch registration is intentionally out of scope of this plan** (see section 2): the repository owner will specify/implement it. Just keep `register_one` side-effect-free apart from the store write so a caller can loop over it.
+### Batch creation (`register_batch(count, ...)`, CLI `megadash register --count N`)
+- `MAX_BATCH = 5`, a module constant. `count > 5` (or < 1) raises `ValueError` before anything is created; no flag, env var or config option can raise it. Reason: the owner will manually **upgrade every account created in the batch to a paid Mega plan right after the batch finishes** and cannot keep up with more than 5 at a time.
+- Sequential, one `register_one()` after the other, with a short fixed pause between accounts (e.g. 10 s). **Stop the whole batch at the first failure** (no skipping, no retry, no evasion) and report which accounts were created and which were not.
+- Address numbering continues from the highest number already used for that pattern in the store (no duplicates).
+- At the end print a **"to upgrade" checklist**: e-mail, password location (store, never the password itself on screen), and status `pending upgrade`. Store the field `plan: "free" | "pro-pending" | "paid"` per account; add a dashboard column and a command to mark an account `paid` once the owner has upgraded it (the tool does not buy or upgrade anything itself).
+- Tests: count 6 raises; count 5 with FakeMega + fake provider creates 5; failure on account 3 stops and leaves exactly 2 in the store.
 
 ### mail.tm reference (documented, public) — base `https://api.mail.tm`
 `GET /domains` → `hydra:member[0].domain` · `POST /accounts {address,password}` · `POST /token {address,password}` → `{token}` (Bearer) · `GET /messages` → `hydra:member[]` · `GET /messages/{id}` → `text`, `html`. Stay well below ~8 req/s.
 
-### IMAP provider (`imap_plus.py`)
-`imaplib.IMAP4_SSL("imap.gmail.com")`, login with user + app password (2FA required by Google), search `FROM "mega"`/subject MEGA, filter by `To:` header matching the target `+N` address. Read-only (`readonly=True`). Replaces the `mutt` workflow in upstream README.
+### IMAP provider (`imap_inbox.py`)
+`imaplib.IMAP4_SSL(host)` (Gmail: `imap.gmail.com`, app password, 2FA required by Google; own domain: the mailbox host the catch-all forwards to), search `FROM "mega"`/subject MEGA, filter by the `To:` header (also check `Delivered-To` / `X-Original-To`, because catch-all forwarding often rewrites `To`) matching the target address. Read-only (`readonly=True`). Replaces the `mutt` workflow in upstream README.
 
 ## 8. Testing
 
@@ -140,7 +148,7 @@ All offline: `FakeMega` backend (in-memory tree + quota) injected into the UI; s
 2. `MegaBackend` ABC + `FakeMega` + dashboard + file manager + `--demo`. **(Fully testable offline — start here.)**
 3. `megatools` backend + parser tests.
 4. Keep-alive command.
-5. Mail providers (mail.tm, IMAP) + `register_one` with fakes.
+5. Mail providers (mail.tm/mail.gw, IMAP) + `register_one` and capped `register_batch` with fakes.
 6. README rewrite (install, quick start, security notes, verified/unverified list) and TODO.md update.
 7. Move original bash scripts to `legacy/` with a note (only now).
 8. Live verification once network allows; implement `chatgptuk.py`; optional chunked upload (6.6).
@@ -150,4 +158,5 @@ All offline: `FakeMega` backend (in-memory tree + quota) injected into the UI; s
 - `pytest` green offline; `python -m megadash --demo` works end to end.
 - Upstream `logins.txt` can be imported unchanged; dashboard shows quotas.
 - README states exactly which parts were verified live.
+- Batch creation refuses more than 5 accounts (tested) and prints the upgrade checklist.
 - Work is on a feature branch in the fork; no PR unless the user asks.
