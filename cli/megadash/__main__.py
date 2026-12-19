@@ -2,31 +2,47 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import sys
 from typing import Optional
 
 from rich.console import Console
 
 from . import __version__, config
+from .register import interactive_register
 from .store import AccountStore, InsecureStoreError
 from .ui.dashboard import Dashboard
 from .ui.prompts import Prompter
 
 
 def build_demo(prompter: Prompter, download_dir):
+    from .mail.fake import FakeMail, FakeMailServer
     from .mega.fake import demo_backend
 
+    server = FakeMailServer()
     store = AccountStore(None)
-    backend = demo_backend(store)
-    return Dashboard(store, backend, prompter, download_dir)
+    backend = demo_backend(store, mailer=server.deliver)
+    providers = {"fake": ("fake inbox (demo, offline)", lambda: FakeMail(server))}
+    reg = functools.partial(interactive_register, store=store, backend=backend,
+                            providers=providers, default="fake")
+    return Dashboard(store, backend, prompter, download_dir, register_fn=reg)
 
 
 def build_live(prompter: Prompter, download_dir):
+    from .mail.chatgptuk import ChatGptUkMail
+    from .mail.mailtm import MailTm
+    from .mail.tempmail import TempMailOrg
     from .mega.megatools import MegatoolsBackend
 
     store = AccountStore.default()
     backend = MegatoolsBackend()
-    return Dashboard(store, backend, prompter, download_dir)
+    providers = {
+        "mailtm": (MailTm.label, MailTm),
+        "chatgptuk": (ChatGptUkMail.label, ChatGptUkMail),
+        "tempmail": (TempMailOrg.label, TempMailOrg),
+    }
+    reg = functools.partial(interactive_register, store=store, backend=backend, providers=providers)
+    return Dashboard(store, backend, prompter, download_dir, register_fn=reg)
 
 
 def main(argv: Optional[list[str]] = None, prompter: Optional[Prompter] = None) -> int:
