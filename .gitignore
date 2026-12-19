@@ -9,3 +9,9 @@ Thumbs.db
 # Editor folders (optional)
 .vscode/
 .idea/
+
+# megadash (cli/)
+cli/.megadash/
+accounts.json
+__pycache__/
+.pytest_cache/
